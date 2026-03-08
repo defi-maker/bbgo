@@ -26,6 +26,7 @@ const (
 	ExchangeBybit    ExchangeName = "bybit"
 	ExchangeCoinBase ExchangeName = "coinbase"
 	ExchangeBitfinex ExchangeName = "bitfinex"
+	ExchangeBackpack ExchangeName = "backpack"
 )
 
 var SupportedExchanges = map[ExchangeName]struct{}{
@@ -37,6 +38,7 @@ var SupportedExchanges = map[ExchangeName]struct{}{
 	ExchangeBybit:    struct{}{},
 	ExchangeCoinBase: struct{}{},
 	ExchangeBitfinex: struct{}{},
+	ExchangeBackpack: struct{}{},
 	// note: we are not using "backtest"
 }
 
