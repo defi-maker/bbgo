@@ -178,7 +178,7 @@ func (e *Exchange) QueryMarkets(ctx context.Context) (types.MarketMap, error) {
 		markets[symbol] = market
 	}
 
-	e.syncLocalSymbolMap(markets)
+	e.SetMarketMap(markets)
 
 	return markets, nil
 }
@@ -1014,6 +1014,11 @@ func (e *Exchange) IsSupportedInterval(interval types.Interval) bool {
 
 func (e *Exchange) GetClient() *okexapi.RestClient {
 	return e.client
+}
+
+// SetMarketMap hydrates OKX local symbol mappings from loaded market data.
+func (e *Exchange) SetMarketMap(markets types.MarketMap) {
+	e.syncLocalSymbolMap(markets)
 }
 
 // syncLocalSymbolMap synchronizes the local symbol map with market data:

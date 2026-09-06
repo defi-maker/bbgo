@@ -751,6 +751,32 @@ func TestExchange_QueryMarkets_SymbolCache(t *testing.T) {
 	})
 }
 
+func TestExchange_SetMarketMapUpdatesSymbolCache(t *testing.T) {
+	const (
+		symbol      = "XHOODUSDT"
+		localSymbol = "XHOOD-USDT"
+	)
+
+	spotSymbolSyncMap.Delete(symbol)
+	defer spotSymbolSyncMap.Delete(symbol)
+
+	markets := types.MarketMap{}
+	spotSymbolSyncMap.Range(func(key, value interface{}) bool {
+		global, globalOK := key.(string)
+		local, localOK := value.(string)
+		if globalOK && localOK {
+			markets[global] = types.Market{Symbol: global, LocalSymbol: local}
+		}
+		return true
+	})
+	markets[symbol] = types.Market{Symbol: symbol, LocalSymbol: localSymbol}
+
+	ex := New("", "", "")
+	ex.SetMarketMap(markets)
+
+	assert.Equal(t, localSymbol, ex.getInstrumentId(symbol))
+}
+
 func TestExchange_QueryPositionRisk(t *testing.T) {
 	key, secret, passphrase, ok := testutil.IntegrationTestWithPassphraseConfigured(t, "OKEX")
 	if !ok {

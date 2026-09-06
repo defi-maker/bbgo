@@ -996,6 +996,10 @@ func (session *ExchangeSession) UpdateMarkets(ctx context.Context) error {
 }
 
 func (session *ExchangeSession) SetMarkets(markets types.MarketMap) {
+	if setter, ok := session.Exchange.(types.ExchangeMarketMapSetter); ok {
+		setter.SetMarketMap(markets)
+	}
+
 	session.marketMutex.Lock()
 	defer session.marketMutex.Unlock()
 
