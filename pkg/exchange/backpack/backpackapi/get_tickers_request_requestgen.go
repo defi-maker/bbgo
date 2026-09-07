@@ -9,7 +9,24 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"sync"
 )
+
+/*
+ * Interval sets
+ */
+func (g *GetTickersRequest) Interval(interval TickerInterval) *GetTickersRequest {
+	g.interval = &interval
+	return g
+}
+
+/*
+ * Source sets
+ */
+func (g *GetTickersRequest) Source(source KlineSource) *GetTickersRequest {
+	g.source = &source
+	return g
+}
 
 // GetQueryParameters builds and checks the query parameters and returns url.Values
 func (g *GetTickersRequest) GetQueryParameters() (url.Values, error) {
@@ -17,7 +34,13 @@ func (g *GetTickersRequest) GetQueryParameters() (url.Values, error) {
 
 	query := url.Values{}
 	for _k, _v := range params {
-		query.Add(_k, fmt.Sprintf("%v", _v))
+		if g.isVarSlice(_v) {
+			g.iterateSlice(_v, func(it interface{}) {
+				query.Add(_k+"[]", fmt.Sprintf("%v", it))
+			})
+		} else {
+			query.Add(_k, fmt.Sprintf("%v", _v))
+		}
 	}
 
 	return query, nil
@@ -26,6 +49,54 @@ func (g *GetTickersRequest) GetQueryParameters() (url.Values, error) {
 // GetParameters builds and checks the parameters and return the result in a map object
 func (g *GetTickersRequest) GetParameters() (map[string]interface{}, error) {
 	var params = map[string]interface{}{}
+	// check interval field -> json key interval
+	if g.interval != nil {
+		interval := *g.interval
+
+		// TEMPLATE check-required
+		if len(interval) == 0 {
+		}
+		// END TEMPLATE check-required
+
+		// TEMPLATE check-valid-values
+		switch interval {
+		case TickerInterval1d, TickerInterval1w:
+			params["interval"] = interval
+
+		default:
+			return nil, fmt.Errorf("interval value %v is invalid", interval)
+
+		}
+		// END TEMPLATE check-valid-values
+
+		// assign parameter of interval
+		params["interval"] = interval
+	} else {
+	}
+	// check source field -> json key source
+	if g.source != nil {
+		source := *g.source
+
+		// TEMPLATE check-required
+		if len(source) == 0 {
+		}
+		// END TEMPLATE check-required
+
+		// TEMPLATE check-valid-values
+		switch source {
+		case KlineSourceVenue, KlineSourceExternal:
+			params["source"] = source
+
+		default:
+			return nil, fmt.Errorf("source value %v is invalid", source)
+
+		}
+		// END TEMPLATE check-valid-values
+
+		// assign parameter of source
+		params["source"] = source
+	} else {
+	}
 
 	return params, nil
 }
@@ -69,9 +140,19 @@ func (g *GetTickersRequest) GetSlugParameters() (map[string]interface{}, error) 
 	return params, nil
 }
 
+var GetTickersRequestSlugReCache sync.Map
+
 func (g *GetTickersRequest) applySlugsToUrl(url string, slugs map[string]string) string {
 	for _k, _v := range slugs {
-		needleRE := regexp.MustCompile(":" + _k + "\\b")
+		var needleRE *regexp.Regexp
+
+		if cached, ok := GetTickersRequestSlugReCache.Load(_k); ok {
+			needleRE = cached.(*regexp.Regexp)
+		} else {
+			needleRE = regexp.MustCompile(":" + _k + "\\b")
+			GetTickersRequestSlugReCache.Store(_k, needleRE)
+		}
+
 		url = needleRE.ReplaceAllString(url, _v)
 	}
 
@@ -117,9 +198,12 @@ func (g *GetTickersRequest) GetPath() string {
 // Do generates the request object and send the request object to the API endpoint
 func (g *GetTickersRequest) Do(ctx context.Context) ([]Ticker, error) {
 
-	// no body params
+	// empty params for GET operation
 	var params interface{}
-	query := url.Values{}
+	query, err := g.GetParametersQuery()
+	if err != nil {
+		return nil, err
+	}
 
 	var apiURL string
 

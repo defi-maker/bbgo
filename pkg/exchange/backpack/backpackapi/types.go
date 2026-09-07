@@ -1,268 +1,164 @@
 package backpackapi
 
 import (
+	"encoding/json"
 	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/c9s/bbgo/pkg/fixedpoint"
+	"github.com/c9s/bbgo/pkg/types"
 )
 
-// Market represents a trading market
-// Based on /api/v1/markets endpoint
-type Market struct {
-	Symbol         string `json:"symbol"`
-	BaseSymbol     string `json:"baseSymbol"`
-	QuoteSymbol    string `json:"quoteSymbol"`
-	MarketType     string `json:"marketType"`
-	OrderBookState string `json:"orderBookState"`
-	Filters        struct {
-		Price struct {
-			MinPrice string `json:"minPrice"`
-			TickSize string `json:"tickSize"`
-		} `json:"price"`
-		Quantity struct {
-			MinQuantity string `json:"minQuantity"`
-			StepSize    string `json:"stepSize"`
-		} `json:"quantity"`
-	} `json:"filters"`
+// MicrosecondTimestamp decodes a unix timestamp in microseconds.
+//
+// Backpack reports the matching engine timestamp of the order book in microseconds, which none
+// of the shared bbgo timestamp types cover.
+type MicrosecondTimestamp time.Time
+
+func NewMicrosecondTimestampFromInt(us int64) MicrosecondTimestamp {
+	return MicrosecondTimestamp(time.Unix(0, us*int64(time.Microsecond)))
 }
 
-// Ticker represents 24hr ticker statistics
-// Based on /api/v1/ticker and /api/v1/tickers endpoints
-type Ticker struct {
-	Symbol             string `json:"symbol"`
-	FirstPrice         string `json:"firstPrice"`
-	LastPrice          string `json:"lastPrice"`
-	High               string `json:"high"`
-	Low                string `json:"low"`
-	Volume             string `json:"volume"`
-	QuoteVolume        string `json:"quoteVolume"`
-	PriceChange        string `json:"priceChange"`
-	PriceChangePercent string `json:"priceChangePercent"`
-	Trades             string `json:"trades"`
+func (t MicrosecondTimestamp) Time() time.Time {
+	return time.Time(t)
 }
 
-// Depth represents order book depth
-// Based on /api/v1/depth endpoint
-type Depth struct {
-	Symbol string    `json:"symbol"`
-	Bids   [][]string `json:"bids"`
-	Asks   [][]string `json:"asks"`
-	Timestamp int64 `json:"timestamp"`
+func (t MicrosecondTimestamp) String() string {
+	return time.Time(t).String()
 }
 
-// KLine represents candlestick data
-// Based on /api/v1/klines endpoint
-type KLine struct {
-	Start      string `json:"start"`
-	End        string `json:"end"`
-	Open       string `json:"open"`
-	Close      string `json:"close"`
-	High       string `json:"high"`
-	Low        string `json:"low"`
-	Volume     string `json:"volume"`
-	QuoteVolume string `json:"quoteVolume"`
-	Trades     string `json:"trades"`
+func (t *MicrosecondTimestamp) UnmarshalJSON(data []byte) error {
+	var v interface{}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+
+	switch vt := v.(type) {
+	case nil:
+		*t = MicrosecondTimestamp(time.Time{})
+		return nil
+
+	case float64:
+		*t = NewMicrosecondTimestampFromInt(int64(vt))
+		return nil
+
+	case string:
+		if len(vt) == 0 {
+			*t = MicrosecondTimestamp(time.Time{})
+			return nil
+		}
+
+		us, err := strconv.ParseInt(vt, 10, 64)
+		if err != nil {
+			return err
+		}
+
+		*t = NewMicrosecondTimestampFromInt(us)
+		return nil
+	}
+
+	return fmt.Errorf("backpackapi: unsupported microsecond timestamp type %T: %v", v, v)
 }
 
-// KLineInterval represents supported kline intervals
-type KLineInterval string
+// NullableMillisecondTimestamp decodes a unix millisecond timestamp that the API may send as
+// null.
+//
+// types.MillisecondTimestamp rejects a null literal, and the order endpoints send null for the
+// timestamps of the conditional order fields that do not apply.
+type NullableMillisecondTimestamp time.Time
 
-const (
-	KLineInterval1m  KLineInterval = "1m"
-	KLineInterval5m  KLineInterval = "5m"
-	KLineInterval15m KLineInterval = "15m"
-	KLineInterval30m KLineInterval = "30m"
-	KLineInterval1h  KLineInterval = "1h"
-	KLineInterval2h  KLineInterval = "2h"
-	KLineInterval4h  KLineInterval = "4h"
-	KLineInterval6h  KLineInterval = "6h"
-	KLineInterval8h  KLineInterval = "8h"
-	KLineInterval12h KLineInterval = "12h"
-	KLineInterval1d  KLineInterval = "1d"
-	KLineInterval3d  KLineInterval = "3d"
-	KLineInterval1w  KLineInterval = "1w"
-	KLineInterval1M  KLineInterval = "1M"
-)
-
-// Account represents account information
-// Based on /api/v1/account endpoint
-type Account struct {
-	UserID             int64  `json:"userId"`
-	Email              string `json:"email"`
-	FirstName          string `json:"firstName"`
-	LastName           string `json:"lastName"`
-	Country            string `json:"country"`
-	IsVasp             bool   `json:"isVasp"`
-	IsMarketMaker      bool   `json:"isMarketMaker"`
-	IsKycVerified      bool   `json:"isKycVerified"`
-	IsEmailVerified    bool   `json:"isEmailVerified"`
-	IsTwoFactorEnabled bool   `json:"isTwoFactorEnabled"`
-	IsIdentityVerified bool   `json:"isIdentityVerified"`
-	IsAddressVerified  bool   `json:"isAddressVerified"`
-	CreatedAt          int64  `json:"createdAt"`
-	UpdatedAt          int64  `json:"updatedAt"`
+func (t NullableMillisecondTimestamp) Time() time.Time {
+	return time.Time(t)
 }
 
-// Balance represents account balance
-// Based on /api/v1/capital endpoint
-type Balance struct {
-	Symbol   string `json:"symbol"`
-	Available string `json:"available"`
-	Locked    string `json:"locked"`
+func (t NullableMillisecondTimestamp) String() string {
+	return time.Time(t).String()
 }
 
-// BalanceMap represents a map of balances
-type BalanceMap map[string]Balance
-
-// Order represents an order
-// Based on /api/v1/orders endpoints
-type Order struct {
-	ID                string `json:"id"`                         // Backpack uses 'id' not 'orderId'
-	ClientOrderID     string `json:"clientOrderId,omitempty"`
-	Symbol            string `json:"symbol"`
-	Side              string `json:"side"`
-	Type              string `json:"type"`
-	TimeInForce       string `json:"timeInForce"`
-	Quantity          string `json:"quantity"`
-	Price             string `json:"price,omitempty"`
-	StopPrice         string `json:"stopPrice,omitempty"`
-	QuoteOrderQty     string `json:"quoteOrderQty,omitempty"`
-	ExecutedQuantity  string `json:"executedQuantity"`
-	ExecutedQuoteQty  string `json:"executedQuoteQty"`
-	Status            string `json:"status"`
-	CreatedAt         int64  `json:"createdAt"`
-	UpdatedAt         int64  `json:"updatedAt"`
-	TakeProfitPrice   string `json:"takeProfitPrice,omitempty"`
-	StopLossPrice     string `json:"stopLossPrice,omitempty"`
-	ReduceOnly        bool   `json:"reduceOnly,omitempty"`
+func (t NullableMillisecondTimestamp) IsZero() bool {
+	return time.Time(t).IsZero()
 }
 
-// OrderSide represents order side
-type OrderSide string
+func (t *NullableMillisecondTimestamp) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*t = NullableMillisecondTimestamp(time.Time{})
+		return nil
+	}
 
-const (
-	OrderSideBuy  OrderSide = "Bid"
-	OrderSideSell OrderSide = "Ask"
-)
+	var ts types.MillisecondTimestamp
+	if err := ts.UnmarshalJSON(data); err != nil {
+		return err
+	}
 
-// OrderType represents order type
-type OrderType string
-
-const (
-	OrderTypeLimit  OrderType = "Limit"
-	OrderTypeMarket OrderType = "Market"
-)
-
-// TimeInForce represents time in force options
-type TimeInForce string
-
-const (
-	TimeInForceGTC TimeInForce = "GTC"
-	TimeInForceIOC TimeInForce = "IOC"
-	TimeInForceFOK TimeInForce = "FOK"
-)
-
-// OrderStatus represents order status
-type OrderStatus string
-
-const (
-	OrderStatusNew             OrderStatus = "New"
-	OrderStatusPartiallyFilled OrderStatus = "PartiallyFilled"
-	OrderStatusFilled          OrderStatus = "Filled"
-	OrderStatusCancelled       OrderStatus = "Cancelled"
-	OrderStatusExpired         OrderStatus = "Expired"
-)
-
-
-// Trade represents a trade/fill
-type Trade struct {
-	TradeID       string `json:"tradeId"`
-	OrderID       string `json:"orderId"`   // Keep as orderId for now - may need verification
-	Symbol        string `json:"symbol"`
-	Side          string `json:"side"`
-	Quantity      string `json:"quantity"`
-	Price         string `json:"price"`
-	QuoteQuantity string `json:"quoteQuantity"`
-	Fee           string `json:"fee"`
-	FeeAsset      string `json:"feeAsset"`
-	Timestamp     int64  `json:"timestamp"`
-	IsMaker       bool   `json:"isMaker"`
-	ClientOrderID string `json:"clientOrderId,omitempty"`
+	*t = NullableMillisecondTimestamp(ts.Time())
+	return nil
 }
 
-// Deposit represents a deposit
-type Deposit struct {
-	ID            string `json:"id"`
-	TransactionID string `json:"transactionId"`
-	Symbol        string `json:"symbol"`
-	Quantity      string `json:"quantity"`
-	Address       string `json:"address,omitempty"`
-	AddressTag    string `json:"addressTag,omitempty"`
-	TxID          string `json:"txId,omitempty"`
-	Confirmations int    `json:"confirmations,omitempty"`
-	Status        string `json:"status"`
-	CreatedAt     int64  `json:"createdAt"`
-	UpdatedAt     int64  `json:"updatedAt"`
+// klineTimeLayout is the layout of the kline start/end fields: a space separated UTC datetime
+// without a timezone suffix, e.g. "2026-09-01 17:23:00".
+const klineTimeLayout = "2006-01-02 15:04:05"
+
+// KlineTime decodes the kline start/end timestamps.
+//
+// These are not covered by types.Time: its loose formats only accept the "T" separated form.
+type KlineTime time.Time
+
+func (t KlineTime) Time() time.Time {
+	return time.Time(t)
 }
 
-// Withdrawal represents a withdrawal
-type Withdrawal struct {
-	ID            string `json:"id"`
-	TransactionID string `json:"transactionId"`
-	Symbol        string `json:"symbol"`
-	Quantity      string `json:"quantity"`
-	Address       string `json:"address"`
-	AddressTag    string `json:"addressTag,omitempty"`
-	TxID          string `json:"txId,omitempty"`
-	Status        string `json:"status"`
-	CreatedAt     int64  `json:"createdAt"`
-	UpdatedAt     int64  `json:"updatedAt"`
+func (t KlineTime) String() string {
+	return time.Time(t).String()
 }
 
-// DepositAddress represents a deposit address
-type DepositAddress struct {
-	Symbol   string `json:"symbol"`
-	Address  string `json:"address"`
-	Tag      string `json:"tag,omitempty"`
-	Memo     string `json:"memo,omitempty"`
+func (t *KlineTime) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+
+	if len(s) == 0 {
+		*t = KlineTime(time.Time{})
+		return nil
+	}
+
+	// the API is documented to return UTC without a zone suffix, but tolerate a full RFC3339
+	// value as well so that a future format change does not break decoding.
+	tv, err := time.Parse(klineTimeLayout, s)
+	if err != nil {
+		tv, err = time.Parse(time.RFC3339, s)
+		if err != nil {
+			return fmt.Errorf("backpackapi: unable to parse kline time %q: %w", s, err)
+		}
+	}
+
+	*t = KlineTime(tv)
+	return nil
 }
 
-// Collateral represents collateral information for an account
-// Based on /api/v1/capital/collateral endpoint
-// CollateralAsset represents a single collateral asset in the response
-type CollateralAsset struct {
-	Symbol              string `json:"symbol"`
-	AssetMarkPrice      string `json:"assetMarkPrice"`
-	TotalQuantity       string `json:"totalQuantity"`
-	BalanceNotional     string `json:"balanceNotional"`
-	CollateralWeight    string `json:"collateralWeight"`
-	CollateralValue     string `json:"collateralValue"`
-	OpenOrderQuantity   string `json:"openOrderQuantity"`
-	LendQuantity        string `json:"lendQuantity"`
-	AvailableQuantity   string `json:"availableQuantity"`
+// PriceLevel is a single order book level, encoded by the API as a ["price", "quantity"] pair.
+type PriceLevel struct {
+	Price    fixedpoint.Value
+	Quantity fixedpoint.Value
 }
 
-// MarginAccountSummary represents margin account collateral summary
-type MarginAccountSummary struct {
-	AssetsValue         string            `json:"assetsValue"`
-	BorrowLiability     string            `json:"borrowLiability"`
-	Collateral          []CollateralAsset `json:"collateral"`
-	IMF                 string            `json:"imf"`
-	UnsettledEquity     string            `json:"unsettledEquity"`
-	LiabilitiesValue    string            `json:"liabilitiesValue"`
-	MarginFraction      string            `json:"marginFraction"`
-	MMF                 string            `json:"mmf"`
-	NetEquity           string            `json:"netEquity"`
-	NetEquityAvailable  string            `json:"netEquityAvailable"`
-	NetEquityLocked     string            `json:"netEquityLocked"`
-	NetExposureFutures  string            `json:"netExposureFutures"`
-	PnlUnrealized       string            `json:"pnlUnrealized"`
+func (l *PriceLevel) UnmarshalJSON(data []byte) error {
+	var pair []fixedpoint.Value
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return err
+	}
+
+	if len(pair) != 2 {
+		return fmt.Errorf("backpackapi: expected a [price, quantity] pair, got %d elements: %s",
+			len(pair), string(data))
+	}
+
+	l.Price = pair[0]
+	l.Quantity = pair[1]
+	return nil
 }
 
-// APIError represents API error response
-type APIError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-func (e APIError) Error() string {
-	return fmt.Sprintf("API error %d: %s", e.Code, e.Message)
+func (l PriceLevel) String() string {
+	return fmt.Sprintf("%s@%s", l.Quantity.String(), l.Price.String())
 }

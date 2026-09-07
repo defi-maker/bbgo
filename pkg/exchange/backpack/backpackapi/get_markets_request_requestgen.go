@@ -9,7 +9,19 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"sync"
 )
+
+/*
+  - MarketType sets marketType filters the returned markets. The API accepts the parameter more than once;
+
+this request sends at most one value, which covers the useful cases.
+Omitting it returns the spot and perp markets.
+*/
+func (g *GetMarketsRequest) MarketType(marketType MarketType) *GetMarketsRequest {
+	g.marketType = &marketType
+	return g
+}
 
 // GetQueryParameters builds and checks the query parameters and returns url.Values
 func (g *GetMarketsRequest) GetQueryParameters() (url.Values, error) {
@@ -17,7 +29,13 @@ func (g *GetMarketsRequest) GetQueryParameters() (url.Values, error) {
 
 	query := url.Values{}
 	for _k, _v := range params {
-		query.Add(_k, fmt.Sprintf("%v", _v))
+		if g.isVarSlice(_v) {
+			g.iterateSlice(_v, func(it interface{}) {
+				query.Add(_k+"[]", fmt.Sprintf("%v", it))
+			})
+		} else {
+			query.Add(_k, fmt.Sprintf("%v", _v))
+		}
 	}
 
 	return query, nil
@@ -26,6 +44,30 @@ func (g *GetMarketsRequest) GetQueryParameters() (url.Values, error) {
 // GetParameters builds and checks the parameters and return the result in a map object
 func (g *GetMarketsRequest) GetParameters() (map[string]interface{}, error) {
 	var params = map[string]interface{}{}
+	// check marketType field -> json key marketType
+	if g.marketType != nil {
+		marketType := *g.marketType
+
+		// TEMPLATE check-required
+		if len(marketType) == 0 {
+		}
+		// END TEMPLATE check-required
+
+		// TEMPLATE check-valid-values
+		switch marketType {
+		case MarketTypeSpot, MarketTypePerp, MarketTypeIPerp, MarketTypeDated, MarketTypePrediction, MarketTypeRfq:
+			params["marketType"] = marketType
+
+		default:
+			return nil, fmt.Errorf("marketType value %v is invalid", marketType)
+
+		}
+		// END TEMPLATE check-valid-values
+
+		// assign parameter of marketType
+		params["marketType"] = marketType
+	} else {
+	}
 
 	return params, nil
 }
@@ -69,9 +111,19 @@ func (g *GetMarketsRequest) GetSlugParameters() (map[string]interface{}, error) 
 	return params, nil
 }
 
+var GetMarketsRequestSlugReCache sync.Map
+
 func (g *GetMarketsRequest) applySlugsToUrl(url string, slugs map[string]string) string {
 	for _k, _v := range slugs {
-		needleRE := regexp.MustCompile(":" + _k + "\\b")
+		var needleRE *regexp.Regexp
+
+		if cached, ok := GetMarketsRequestSlugReCache.Load(_k); ok {
+			needleRE = cached.(*regexp.Regexp)
+		} else {
+			needleRE = regexp.MustCompile(":" + _k + "\\b")
+			GetMarketsRequestSlugReCache.Store(_k, needleRE)
+		}
+
 		url = needleRE.ReplaceAllString(url, _v)
 	}
 
@@ -117,9 +169,12 @@ func (g *GetMarketsRequest) GetPath() string {
 // Do generates the request object and send the request object to the API endpoint
 func (g *GetMarketsRequest) Do(ctx context.Context) ([]Market, error) {
 
-	// no body params
+	// empty params for GET operation
 	var params interface{}
-	query := url.Values{}
+	query, err := g.GetParametersQuery()
+	if err != nil {
+		return nil, err
+	}
 
 	var apiURL string
 

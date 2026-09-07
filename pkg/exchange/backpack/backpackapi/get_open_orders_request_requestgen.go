@@ -9,10 +9,22 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"sync"
 )
 
+/*
+ * Symbol sets
+ */
 func (g *GetOpenOrdersRequest) Symbol(symbol string) *GetOpenOrdersRequest {
 	g.symbol = &symbol
+	return g
+}
+
+/*
+ * MarketType sets
+ */
+func (g *GetOpenOrdersRequest) MarketType(marketType MarketType) *GetOpenOrdersRequest {
+	g.marketType = &marketType
 	return g
 }
 
@@ -22,7 +34,13 @@ func (g *GetOpenOrdersRequest) GetQueryParameters() (url.Values, error) {
 
 	query := url.Values{}
 	for _k, _v := range params {
-		query.Add(_k, fmt.Sprintf("%v", _v))
+		if g.isVarSlice(_v) {
+			g.iterateSlice(_v, func(it interface{}) {
+				query.Add(_k+"[]", fmt.Sprintf("%v", it))
+			})
+		} else {
+			query.Add(_k, fmt.Sprintf("%v", _v))
+		}
 	}
 
 	return query, nil
@@ -35,8 +53,37 @@ func (g *GetOpenOrdersRequest) GetParameters() (map[string]interface{}, error) {
 	if g.symbol != nil {
 		symbol := *g.symbol
 
+		// TEMPLATE check-required
+		if len(symbol) == 0 {
+		}
+		// END TEMPLATE check-required
+
 		// assign parameter of symbol
 		params["symbol"] = symbol
+	} else {
+	}
+	// check marketType field -> json key marketType
+	if g.marketType != nil {
+		marketType := *g.marketType
+
+		// TEMPLATE check-required
+		if len(marketType) == 0 {
+		}
+		// END TEMPLATE check-required
+
+		// TEMPLATE check-valid-values
+		switch marketType {
+		case MarketTypeSpot, MarketTypePerp, MarketTypeIPerp, MarketTypeDated, MarketTypePrediction, MarketTypeRfq:
+			params["marketType"] = marketType
+
+		default:
+			return nil, fmt.Errorf("marketType value %v is invalid", marketType)
+
+		}
+		// END TEMPLATE check-valid-values
+
+		// assign parameter of marketType
+		params["marketType"] = marketType
 	} else {
 	}
 
@@ -82,9 +129,19 @@ func (g *GetOpenOrdersRequest) GetSlugParameters() (map[string]interface{}, erro
 	return params, nil
 }
 
+var GetOpenOrdersRequestSlugReCache sync.Map
+
 func (g *GetOpenOrdersRequest) applySlugsToUrl(url string, slugs map[string]string) string {
 	for _k, _v := range slugs {
-		needleRE := regexp.MustCompile(":" + _k + "\\b")
+		var needleRE *regexp.Regexp
+
+		if cached, ok := GetOpenOrdersRequestSlugReCache.Load(_k); ok {
+			needleRE = cached.(*regexp.Regexp)
+		} else {
+			needleRE = regexp.MustCompile(":" + _k + "\\b")
+			GetOpenOrdersRequestSlugReCache.Store(_k, needleRE)
+		}
+
 		url = needleRE.ReplaceAllString(url, _v)
 	}
 
@@ -130,13 +187,8 @@ func (g *GetOpenOrdersRequest) GetPath() string {
 // Do generates the request object and send the request object to the API endpoint
 func (g *GetOpenOrdersRequest) Do(ctx context.Context) ([]Order, error) {
 
-	// For GET requests, pass parameters as data for signature calculation (like reference implementation)
-	params, err := g.GetParameters()
-	if err != nil {
-		return nil, err
-	}
-	
-	// Create query parameters for the actual HTTP request
+	// empty params for GET operation
+	var params interface{}
 	query, err := g.GetParametersQuery()
 	if err != nil {
 		return nil, err
@@ -146,7 +198,6 @@ func (g *GetOpenOrdersRequest) Do(ctx context.Context) ([]Order, error) {
 
 	apiURL = g.GetPath()
 
-	// Pass params as data for signature calculation, and query for URL construction
 	req, err := g.client.NewAuthenticatedRequest(ctx, "GET", apiURL, query, params)
 	if err != nil {
 		return nil, err
