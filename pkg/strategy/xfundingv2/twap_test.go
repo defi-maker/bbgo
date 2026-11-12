@@ -771,6 +771,15 @@ func TestTWAPWorker_Misc(t *testing.T) {
 			assert.Equal(t, Number(3.0), sliceQty)
 		})
 
+		t.Run("DisableTWAP returns all remaining", func(t *testing.T) {
+			worker.DisableTWAP()
+			defer worker.EnableTWAP()
+
+			// remaining = 5.0, which would normally be capped at MaxSliceSize (0.5)
+			sliceQty := worker.calculateSliceQuantity(startTime, Number(5.0), false, market, fixedpoint.Zero)
+			assert.Equal(t, Number(5.0), sliceQty)
+		})
+
 		t.Run("dust slice re-sliced by minQty", func(t *testing.T) {
 			// BTCUSDT: MinNotional=10, MinQuantity=0.001
 			// Use 20 slices so slice=1.0/20=0.05, notional=5<=10 => dust
@@ -1003,4 +1012,29 @@ func TestTWAPWorker_Misc(t *testing.T) {
 		result := worker.shouldUpdateActiveOrder(orderBook)
 		assert.True(t, result)
 	})
+}
+
+func TestTWAPWorker_SetConfig(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	makerConfig := TWAPWorkerConfig{
+		Duration:  types.Duration(10 * time.Minute),
+		NumSlices: 4,
+		OrderType: TWAPOrderTypeMaker,
+	}
+	worker, _, _, _ := newTestTWAPWorker(t, ctrl, makerConfig)
+
+	assert.Equal(t, TWAPOrderTypeMaker, worker.OrderType())
+	assert.Equal(t, TWAPOrderTypeMaker, worker.Executor().syncState.Config.OrderType)
+
+	takerConfig := makerConfig
+	takerConfig.OrderType = TWAPOrderTypeTaker
+	worker.SetConfig(takerConfig)
+
+	// both the worker and its underlying executor should reflect the new order type
+	assert.Equal(t, TWAPOrderTypeTaker, worker.OrderType())
+	assert.Equal(t, TWAPOrderTypeTaker, worker.Executor().syncState.Config.OrderType)
+	// unrelated config parameters are preserved
+	assert.Equal(t, 4, worker.syncState.Config.NumSlices)
 }
