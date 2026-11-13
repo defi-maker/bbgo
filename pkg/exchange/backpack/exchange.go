@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -61,6 +62,45 @@ type Exchange struct {
 	key, secret string
 
 	client *backpackapi.RestClient
+
+	// collateralMu guards the collateral summary cache below.
+	collateralMu sync.Mutex
+	// collateralCache holds the last collateral summary, and collateralFetchedAt when it was
+	// read. The account.balanceUpdate push reports the spot wallet only, so the stream needs the
+	// lent quantities to keep lent-out assets tradable; caching them keeps a busy market from
+	// turning every balance push into a REST request.
+	collateralCache     *backpackapi.MarginAccountSummary
+	collateralFetchedAt time.Time
+}
+
+// collateralCacheTTL is how long a collateral summary stays valid. Lending pool balances move
+// slowly (interest accrual and manual lends), so a short cache is accurate enough while keeping
+// the balance stream off the rate limiter.
+const collateralCacheTTL = time.Minute
+
+// getCollateralSummary returns the collateral summary, reusing the cached copy while it is still
+// fresh. The caller must not modify the result.
+func (e *Exchange) getCollateralSummary(ctx context.Context) (*backpackapi.MarginAccountSummary, error) {
+	e.collateralMu.Lock()
+	defer e.collateralMu.Unlock()
+
+	if e.collateralCache != nil && time.Since(e.collateralFetchedAt) < collateralCacheTTL {
+		return e.collateralCache, nil
+	}
+
+	if err := queryAccountLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("account rate limiter wait error: %w", err)
+	}
+
+	summary, err := e.client.NewGetCollateralRequest().Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	e.collateralCache = summary
+	e.collateralFetchedAt = time.Now()
+
+	return summary, nil
 }
 
 func New(key, secret string) (*Exchange, error) {
@@ -336,7 +376,17 @@ func (e *Exchange) QueryAccountBalances(ctx context.Context) (types.BalanceMap, 
 		return nil, err
 	}
 
-	return toGlobalBalance(balances), nil
+	// The capital endpoint reports the spot wallet only, so assets lent out through the
+	// lending pool appear as zero. The collateral summary carries the lent quantity; a
+	// failure here must not make the whole balance query fail, since the spot balances are
+	// still useful on their own.
+	collateral, err := e.getCollateralSummary(ctx)
+	if err != nil {
+		log.WithError(err).Warn("failed to query the collateral summary, balances may miss lent assets")
+		collateral = nil
+	}
+
+	return toGlobalBalance(balances, collateral), nil
 }
 
 func (e *Exchange) SubmitOrder(ctx context.Context, order types.SubmitOrder) (*types.Order, error) {

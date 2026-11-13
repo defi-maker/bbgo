@@ -228,7 +228,7 @@ func toGlobalTrade(fill *backpackapi.OrderFill) types.Trade {
 	}
 }
 
-func toGlobalBalance(balances backpackapi.BalanceMap) types.BalanceMap {
+func toGlobalBalance(balances backpackapi.BalanceMap, collateral *backpackapi.MarginAccountSummary) types.BalanceMap {
 	balanceMap := make(types.BalanceMap, len(balances))
 	for currency, b := range balances {
 		balance := types.NewZeroBalance(currency)
@@ -239,7 +239,38 @@ func toGlobalBalance(balances backpackapi.BalanceMap) types.BalanceMap {
 		balanceMap[currency] = balance
 	}
 
+	// GET /api/v1/capital only reports the spot wallet. Assets lent out (for example through
+	// Backpack's lending pool) show up as available=0 there, so a fully lent-out account looks
+	// empty and every strategy sees no balance to trade with. The collateral endpoint reports
+	// the lent quantity, and lent assets can be redeemed on demand, so fold them back into
+	// Available. See toGlobalCollateralBalance.
+	if collateral != nil {
+		mergeCollateralBalances(balanceMap, collateral)
+	}
+
 	return balanceMap
+}
+
+// mergeCollateralBalances adds the lent quantity reported by /api/v1/capital/collateral into
+// the balance map produced from /api/v1/capital, so that lent-out assets are treated as
+// available for trading.
+func mergeCollateralBalances(balanceMap types.BalanceMap, collateral *backpackapi.MarginAccountSummary) {
+	for _, asset := range collateral.Collateral {
+		balance, ok := balanceMap[asset.Symbol]
+		if !ok {
+			balance = types.NewZeroBalance(asset.Symbol)
+		}
+
+		lent := asset.LendQuantity
+		if lent.IsZero() {
+			balanceMap[asset.Symbol] = balance
+			continue
+		}
+
+		balance.Available = balance.Available.Add(lent)
+		balance.NetAsset = balance.NetAsset.Add(lent)
+		balanceMap[asset.Symbol] = balance
+	}
 }
 
 func toGlobalTicker(ticker *backpackapi.Ticker, t time.Time) types.Ticker {

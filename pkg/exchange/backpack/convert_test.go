@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/c9s/bbgo/pkg/exchange/backpack/backpackapi"
+	"github.com/c9s/bbgo/pkg/fixedpoint"
 	"github.com/c9s/bbgo/pkg/types"
 )
 
@@ -361,7 +362,7 @@ func TestToGlobalBalance(t *testing.T) {
 		return
 	}
 
-	balanceMap := toGlobalBalance(balances)
+	balanceMap := toGlobalBalance(balances, nil)
 	assert.Len(t, balanceMap, 2)
 
 	assert.Equal(t, "30", balanceMap["USDT"].Available.String())
@@ -540,4 +541,100 @@ func TestDepthEventToGlobalOrderBook(t *testing.T) {
 	// a removed level arrives as a zero quantity and must not be dropped
 	assert.Len(t, book.Asks, 2)
 	assert.True(t, book.Asks[1].Volume.IsZero())
+}
+
+func TestToGlobalBalance_MergesLentAssets(t *testing.T) {
+	// GET /api/v1/capital reports lent-out assets as available=0, so an account that lent
+	// everything out looks empty. The collateral summary carries the lent quantity and must be
+	// folded back in, otherwise every strategy sees a zero balance and stops trading.
+	payload := `{"USDC":{"available":"0","locked":"0","staked":"0"},
+                "SOL":{"available":"0.5","locked":"0","staked":"0"}}`
+
+	var balances backpackapi.BalanceMap
+	if !assert.NoError(t, json.Unmarshal([]byte(payload), &balances)) {
+		return
+	}
+
+	collateral := &backpackapi.MarginAccountSummary{
+		Collateral: []backpackapi.Collateral{
+			{Symbol: "USDC", LendQuantity: fixedpoint.MustNewFromString("760.5")},
+			{Symbol: "SOL", LendQuantity: fixedpoint.MustNewFromString("1.16671909")},
+		},
+	}
+
+	balanceMap := toGlobalBalance(balances, collateral)
+
+	// fully lent out: available comes entirely from the lending pool
+	assert.Equal(t, "760.5", balanceMap["USDC"].Available.String())
+	assert.Equal(t, "760.5", balanceMap["USDC"].NetAsset.String())
+
+	// partially lent out: spot and lent quantities add up
+	assert.Equal(t, "1.66671909", balanceMap["SOL"].Available.String())
+}
+
+func TestToGlobalBalance_NoCollateralKeepsSpotBalances(t *testing.T) {
+	// a failed collateral query must leave the spot balances untouched
+	payload := `{"USDC":{"available":"10","locked":"2","staked":"0"}}`
+
+	var balances backpackapi.BalanceMap
+	if !assert.NoError(t, json.Unmarshal([]byte(payload), &balances)) {
+		return
+	}
+
+	balanceMap := toGlobalBalance(balances, nil)
+	assert.Equal(t, "10", balanceMap["USDC"].Available.String())
+	assert.Equal(t, "2", balanceMap["USDC"].Locked.String())
+}
+
+func TestBalanceUpdateEvent_MergesLentAssets(t *testing.T) {
+	// account.balanceUpdate reports the spot wallet only, exactly like /api/v1/capital, so an
+	// asset lent out arrives as available=0. Emitting that unchanged wipes the balance the REST
+	// snapshot had already folded the lent quantity into, and every strategy silently stops
+	// trading from that point on. This mirrors what handleBalanceUpdateEvent does.
+	payload := `{"a":"USDC","A":"0.7853","L":"0","S":"0","T":1794532440239000}`
+
+	var event backpackapi.BalanceUpdateEvent
+	if !assert.NoError(t, json.Unmarshal([]byte(payload), &event)) {
+		return
+	}
+
+	balance := balanceUpdateEventToGlobalBalance(&event)
+	assert.Equal(t, "0.7853", balance.Available.String())
+
+	collateral := &backpackapi.MarginAccountSummary{
+		Collateral: []backpackapi.Collateral{
+			{Symbol: "USDC", LendQuantity: fixedpoint.MustNewFromString("769.02708476")},
+		},
+	}
+
+	balances := types.BalanceMap{balance.Currency: balance}
+	mergeCollateralBalances(balances, collateral)
+
+	merged := balances["USDC"]
+	assert.Equal(t, "769.81238476", merged.Available.String())
+	// the spot part is already inside available, so the net asset follows it
+	assert.Equal(t, "769.81238476", merged.NetAsset.String())
+}
+
+func TestBalanceUpdateEvent_UnrelatedAssetUntouched(t *testing.T) {
+	// an asset with no lending position must come through exactly as the exchange reported it
+	payload := `{"a":"BTC","A":"0.00787795","L":"0","S":"0","T":1794532440239000}`
+
+	var event backpackapi.BalanceUpdateEvent
+	if !assert.NoError(t, json.Unmarshal([]byte(payload), &event)) {
+		return
+	}
+
+	balance := balanceUpdateEventToGlobalBalance(&event)
+
+	collateral := &backpackapi.MarginAccountSummary{
+		Collateral: []backpackapi.Collateral{
+			{Symbol: "USDC", LendQuantity: fixedpoint.MustNewFromString("769.02")},
+		},
+	}
+
+	balances := types.BalanceMap{balance.Currency: balance}
+	mergeCollateralBalances(balances, collateral)
+
+	assert.Equal(t, "0.00787795", balances["BTC"].Available.String())
 }

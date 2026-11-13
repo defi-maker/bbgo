@@ -21,6 +21,11 @@ const depthSnapshotBufferingPeriod = 3 * time.Second
 // orderLogLimiter keeps a malformed feed from flooding the log.
 var orderLogLimiter = rate.NewLimiter(rate.Every(time.Minute), 1)
 
+// balanceMergeTimeout bounds the collateral lookup a balance push does. The summary is cached, so
+// the usual case is a cache hit that never touches the network; the timeout only matters when the
+// cache has expired and the REST call has to go out.
+const balanceMergeTimeout = 5 * time.Second
+
 // interface implementations, checked at compile time
 var (
 	_ types.Stream       = (*Stream)(nil)
@@ -295,6 +300,19 @@ func (s *Stream) handleKLineEvent(e *backpackapi.KLineEvent) {
 
 func (s *Stream) handleBalanceUpdateEvent(e *backpackapi.BalanceUpdateEvent) {
 	balance := balanceUpdateEventToGlobalBalance(e)
+
+	// account.balanceUpdate carries the spot wallet only, the same way /api/v1/capital does. An
+	// asset lent out through the lending pool therefore arrives with available=0, and emitting
+	// that as-is would wipe the balance the REST snapshot had folded the lent quantity into.
+	// Every strategy would then see no quote balance and silently stop placing orders.
+	ctx, cancel := context.WithTimeout(context.Background(), balanceMergeTimeout)
+	defer cancel()
+	if collateral, err := s.exchange.getCollateralSummary(ctx); err == nil && collateral != nil {
+		balances := types.BalanceMap{balance.Currency: balance}
+		mergeCollateralBalances(balances, collateral)
+		balance = balances[balance.Currency]
+	}
+
 	s.EmitBalanceUpdate(types.BalanceMap{balance.Currency: balance})
 }
 
