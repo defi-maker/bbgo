@@ -2,8 +2,10 @@ package backpack
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sync"
 	"time"
 
@@ -553,10 +555,107 @@ func (e *Exchange) QueryOrder(ctx context.Context, q types.OrderQuery) (*types.O
 
 	backpackOrder, err := req.Do(ctx)
 	if err != nil {
-		return nil, err
+		// GET /api/v1/order only serves orders that are still open: once an order is filled or
+		// cancelled the endpoint answers 404. A caller polling an order to learn whether it is
+		// still live (ActiveOrderBook does exactly that while confirming a cancel) would
+		// otherwise get a permanent error and never see the closed order it is waiting for, so
+		// fall back to the order history, which is where Backpack keeps closed orders.
+		if !isResourceNotFound(err) {
+			return nil, err
+		}
+
+		order, historyErr := e.queryOrderFromHistory(ctx, q)
+		if historyErr != nil {
+			return nil, fmt.Errorf("backpack: order %s is no longer open and the history lookup failed: %w",
+				orderQueryID(q), historyErr)
+		}
+
+		if order == nil {
+			return nil, fmt.Errorf("backpack: order %s is neither open nor in the recent order history: %w",
+				orderQueryID(q), types.ErrOrderNotFound)
+		}
+
+		return order, nil
 	}
 
 	return toGlobalOrder(backpackOrder)
+}
+
+// isResourceNotFound reports whether err is the 404 the API answers for an order it can not find.
+func isResourceNotFound(err error) bool {
+	var apiErr *backpackapi.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+
+	return apiErr.StatusCode == http.StatusNotFound || apiErr.Code == backpackapi.ApiErrorCodeResourceNotFound
+}
+
+// orderQueryID renders the identifier carried by the query, for error messages.
+func orderQueryID(q types.OrderQuery) string {
+	switch {
+	case len(q.OrderUUID) > 0:
+		return q.OrderUUID
+	case len(q.OrderID) > 0:
+		return q.OrderID
+	case len(q.ClientOrderID) > 0:
+		return "clientId " + q.ClientOrderID
+	}
+
+	return "<unknown>"
+}
+
+// queryOrderFromHistory looks a closed order up in the order history endpoint.
+//
+// It returns nil, nil when the order is not in the history rather than an error, so that the
+// caller can tell "the order is gone" from "the history call itself failed".
+func (e *Exchange) queryOrderFromHistory(ctx context.Context, q types.OrderQuery) (*types.Order, error) {
+	if err := queryHistoryLimiter.Wait(ctx); err != nil {
+		return nil, fmt.Errorf("order history rate limiter wait error: %w", err)
+	}
+
+	req := e.client.NewGetOrderHistoryRequest()
+	req.Symbol(e.getLocalSymbol(q.Symbol)).
+		MarketType(e.getMarketType()).
+		SortDirection(backpackapi.SortDirectionDesc)
+
+	// The endpoint filters on orderId, so the usual case is a single targeted lookup. It has no
+	// filter on the client order id, so such a query scans the newest page instead.
+	if len(q.OrderUUID) > 0 || len(q.OrderID) > 0 {
+		req.OrderId(orderQueryID(q))
+	}
+
+	req.Limit(maxQueryLimit)
+
+	entries, err := req.Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range entries {
+		if !orderHistoryEntryMatchesQuery(&entries[i], q) {
+			continue
+		}
+
+		return orderHistoryEntryToGlobalOrder(&entries[i])
+	}
+
+	return nil, nil
+}
+
+// orderHistoryEntryMatchesQuery reports whether the history entry is the order the query asks for.
+func orderHistoryEntryMatchesQuery(entry *backpackapi.OrderHistoryEntry, q types.OrderQuery) bool {
+	switch {
+	case len(q.OrderUUID) > 0:
+		return entry.Id == q.OrderUUID
+	case len(q.OrderID) > 0:
+		return entry.Id == q.OrderID
+	case len(q.ClientOrderID) > 0:
+		clientID, err := parseClientOrderID(q.ClientOrderID)
+		return err == nil && entry.ClientId == clientID
+	}
+
+	return false
 }
 
 // QueryOrderTrades implements types.ExchangeOrderQueryService.

@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -390,4 +391,114 @@ func TestExchange_orderApis(t *testing.T) {
 
 		assert.ErrorContains(t, err, "UUID")
 	})
+}
+
+func TestQueryOrder_fallsBackToHistoryWhenNotOpen(t *testing.T) {
+	// GET /api/v1/order only serves open orders: a filled one answers 404. The query must then
+	// look the order up in the history endpoint, otherwise a caller that polls the order to see
+	// whether it is still live (ActiveOrderBook does this while confirming a cancel) gets a
+	// permanent error and never learns the order is done.
+	ex, err := New(newTestKeyPair())
+	if !assert.NoError(t, err) {
+		return
+	}
+
+	transport := &httptesting.MockTransport{}
+	transport.GET("/api/v1/order", func(req *http.Request) (*http.Response, error) {
+		return httptesting.BuildResponseJson(http.StatusNotFound, map[string]string{
+			"code":    "RESOURCE_NOT_FOUND",
+			"message": "Not Found",
+		}), nil
+	})
+	transport.GET("/wapi/v1/history/orders", func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "78526753238", req.URL.Query().Get("orderId"))
+
+		return httptesting.BuildResponseJson(http.StatusOK, []map[string]interface{}{{
+			"id":               "78526753238",
+			"symbol":           "HYPE_USDC",
+			"side":             "Bid",
+			"status":           "Filled",
+			"orderType":        "Limit",
+			"createdAt":        "2026-11-13T21:31:01.311",
+			"price":            "72.59",
+			"quantity":         "0.02",
+			"executedQuantity": "0.02",
+			"timeInForce":      "GTC",
+		}}), nil
+	})
+	ex.client.HttpClient = &http.Client{Transport: transport}
+
+	order, err := ex.QueryOrder(context.Background(), types.OrderQuery{
+		Symbol:    "HYPEUSDC",
+		OrderUUID: "78526753238",
+	})
+
+	if !assert.NoError(t, err) || !assert.NotNil(t, order) {
+		return
+	}
+
+	// the caller has to see the real closed state, not a made-up one
+	assert.Equal(t, types.OrderStatusFilled, order.Status)
+	assert.False(t, order.IsWorking)
+	assert.Equal(t, "0.02", order.ExecutedQuantity.String())
+	assert.Equal(t, "0.02", order.Quantity.String())
+}
+
+func TestQueryOrder_reportsMissingOrder(t *testing.T) {
+	// when the order is neither open nor in the history, the error has to say so instead of
+	// surfacing the raw 404, so the caller can treat it as gone
+	ex, err := New(newTestKeyPair())
+	if !assert.NoError(t, err) {
+		return
+	}
+
+	transport := &httptesting.MockTransport{}
+	transport.GET("/api/v1/order", func(req *http.Request) (*http.Response, error) {
+		return httptesting.BuildResponseJson(http.StatusNotFound, map[string]string{
+			"code":    "RESOURCE_NOT_FOUND",
+			"message": "Not Found",
+		}), nil
+	})
+	transport.GET("/wapi/v1/history/orders", func(req *http.Request) (*http.Response, error) {
+		return httptesting.BuildResponseJson(http.StatusOK, []interface{}{}), nil
+	})
+	ex.client.HttpClient = &http.Client{Transport: transport}
+
+	order, err := ex.QueryOrder(context.Background(), types.OrderQuery{
+		Symbol:    "HYPEUSDC",
+		OrderUUID: "99999999999",
+	})
+
+	assert.Nil(t, order)
+	assert.ErrorIs(t, err, types.ErrOrderNotFound)
+}
+
+func TestQueryOrder_propagatesOtherErrors(t *testing.T) {
+	// a non-404 failure must not be swallowed by the history fallback
+	ex, err := New(newTestKeyPair())
+	if !assert.NoError(t, err) {
+		return
+	}
+
+	historyCalled := false
+	transport := &httptesting.MockTransport{}
+	transport.GET("/api/v1/order", func(req *http.Request) (*http.Response, error) {
+		return httptesting.BuildResponseJson(http.StatusInternalServerError, map[string]string{
+			"code":    "INTERNAL_ERROR",
+			"message": "boom",
+		}), nil
+	})
+	transport.GET("/wapi/v1/history/orders", func(req *http.Request) (*http.Response, error) {
+		historyCalled = true
+		return httptesting.BuildResponseJson(http.StatusOK, []interface{}{}), nil
+	})
+	ex.client.HttpClient = &http.Client{Transport: transport}
+
+	_, err = ex.QueryOrder(context.Background(), types.OrderQuery{
+		Symbol:    "HYPEUSDC",
+		OrderUUID: "78526753238",
+	})
+
+	assert.Error(t, err)
+	assert.False(t, historyCalled, "the history fallback must only run for a 404")
 }
