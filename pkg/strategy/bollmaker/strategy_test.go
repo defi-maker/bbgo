@@ -67,3 +67,19 @@ func Test_calculateBandPercentage(t *testing.T) {
 		})
 	}
 }
+
+func TestStrategy_InstanceIDOverride(t *testing.T) {
+	// The default id has no session component: binance ETHUSDT and okex ETHUSDT resolve to the
+	// same state key, so both strategies load and overwrite one position. The override is the
+	// way to keep them apart.
+	s := &Strategy{Symbol: "ETHUSDT"}
+
+	if got := s.InstanceID(); got != "bollmaker:ETHUSDT" {
+		t.Errorf("default instance id = %q, want %q", got, "bollmaker:ETHUSDT")
+	}
+
+	s.InstanceIDOverride = "bollmaker:binance:ETHUSDT"
+	if got := s.InstanceID(); got != "bollmaker:binance:ETHUSDT" {
+		t.Errorf("overridden instance id = %q, want %q", got, "bollmaker:binance:ETHUSDT")
+	}
+}

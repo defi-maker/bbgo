@@ -62,6 +62,12 @@ type Strategy struct {
 	// Symbol is the market symbol you want to trade
 	Symbol string `json:"symbol"`
 
+	// InstanceIDOverride replaces the default persistence instance id, which is
+	// "<strategy>:<symbol>". Two sections that trade the same symbol on different sessions
+	// otherwise resolve to the same state key and overwrite each other's position, so each
+	// section can set a distinct value here to keep its own state.
+	InstanceIDOverride string `json:"instanceID,omitempty"`
+
 	types.IntervalWindow
 
 	bbgo.QuantityOrAmount
@@ -188,6 +194,13 @@ func (s *Strategy) ID() string {
 }
 
 func (s *Strategy) InstanceID() string {
+	// The default id has no session component, so the same symbol traded on two sessions
+	// (for example binance and okex ETHUSDT) would share one persistence key. An explicit
+	// override keeps each section's position and profit stats separate.
+	if len(s.InstanceIDOverride) > 0 {
+		return s.InstanceIDOverride
+	}
+
 	return fmt.Sprintf("%s:%s", ID, s.Symbol)
 }
 
